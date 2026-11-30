@@ -28,7 +28,7 @@ pub(crate) enum JsonSchema {
     #[serde(rename_all = "camelCase")]
     #[untagged_deserialize(field = "anyOf")]
     AnyOf {
-        any_of: Vec<JsonSchemaType>,
+        any_of: Vec<JsonSchema>,
         #[serde(skip_serializing_if = "Option::is_none")]
         description: Option<String>,
     },
@@ -62,11 +62,12 @@ pub(crate) enum JsonSchemaType {
         required: Option<Vec<String>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         description: Option<String>,
-        // Only `$def` is retained. Deserialization ignores the standard
-        // `$defs` and `definitions` keywords, so normalization drops them,
-        // while a `$ref` into them is kept unchanged.
         #[serde(rename = "$def", skip_serializing_if = "Option::is_none")]
-        def: Option<IndexMap<String, Box<JsonSchema>>>,
+        def: Option<Box<IndexMap<String, Box<JsonSchema>>>>,
+        #[serde(rename = "$defs", skip_serializing_if = "Option::is_none")]
+        defs: Option<Box<IndexMap<String, Box<JsonSchema>>>>,
+        #[serde(rename = "definitions", skip_serializing_if = "Option::is_none")]
+        definitions: Option<Box<IndexMap<String, Box<JsonSchema>>>>,
     },
     #[serde(rename_all = "camelCase")]
     String {
@@ -180,6 +181,8 @@ impl Default for JsonSchema {
             required: Some(vec![]),
             description: None,
             def: None,
+            defs: None,
+            definitions: None,
         })
     }
 }
@@ -192,6 +195,8 @@ impl JsonSchemaType {
                 required,
                 additional_properties,
                 def,
+                defs,
+                definitions,
                 ..
             } => {
                 let mut properties = raw_properties.take().unwrap_or_default();
@@ -203,8 +208,8 @@ impl JsonSchemaType {
                 for value in properties.values_mut() {
                     value.normalize(false)?;
                 }
-                if let Some(def) = def {
-                    for value in def.values_mut() {
+                for defs_map in [def, defs, definitions].into_iter().flatten() {
+                    for value in defs_map.values_mut() {
                         value.normalize(false)?;
                     }
                 }
@@ -361,6 +366,102 @@ mod tests {
             normalize(json!({"description": "no type"}))
                 .expect_err("the schema is rejected")
                 .contains("one of `type`, `anyOf`, `$ref` field is required")
+        );
+    }
+
+    #[test]
+    fn test_strict_schema_anyof_with_root_ref_and_null() {
+        let normalized = normalize(json!({
+            "type": "object",
+            "properties": {
+                "label": {"type": "string"},
+                "child": {
+                    "anyOf": [
+                        {"$ref": "#"},
+                        {"type": "null"},
+                    ],
+                },
+            },
+            "required": ["label", "child"],
+            "additionalProperties": false,
+        }))
+        .expect("strict schema with root $ref inside anyOf normalizes");
+
+        assert_eq!(normalized["required"], json!(["label", "child"]));
+        assert_eq!(normalized["additionalProperties"], json!(false));
+        assert_eq!(
+            normalized["properties"]["child"]["anyOf"],
+            json!([{"$ref": "#"}, {"type": "null"}])
+        );
+    }
+
+    #[test]
+    fn test_strict_schema_preserves_defs_and_nested_anyof_ref() {
+        let normalized = normalize(json!({
+            "type": "object",
+            "$defs": {
+                "Node": {
+                    "type": "object",
+                    "properties": {
+                        "value": {"type": "string"},
+                        "next": {
+                            "anyOf": [
+                                {"$ref": "#/$defs/Node"},
+                                {"type": "null"},
+                            ],
+                        },
+                    },
+                },
+            },
+            "definitions": {
+                "Tag": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                    },
+                },
+            },
+            "properties": {
+                "root": {
+                    "anyOf": [
+                        {"$ref": "#/$defs/Node"},
+                        {"type": "null"},
+                    ],
+                },
+                "tag": {"$ref": "#/definitions/Tag"},
+            },
+        }))
+        .expect("strict schema with $defs, definitions, and nested anyOf $ref normalizes");
+
+        assert_eq!(normalized["required"], json!(["root", "tag"]));
+        assert_eq!(normalized["additionalProperties"], json!(false));
+        assert_eq!(
+            normalized["$defs"]["Node"]["required"],
+            json!(["value", "next"])
+        );
+        assert_eq!(
+            normalized["$defs"]["Node"]["additionalProperties"],
+            json!(false)
+        );
+        assert_eq!(
+            normalized["$defs"]["Node"]["properties"]["next"]["anyOf"],
+            json!([{"$ref": "#/$defs/Node"}, {"type": "null"}])
+        );
+        assert_eq!(
+            normalized["definitions"]["Tag"]["required"],
+            json!(["name"])
+        );
+        assert_eq!(
+            normalized["definitions"]["Tag"]["additionalProperties"],
+            json!(false)
+        );
+        assert_eq!(
+            normalized["properties"]["root"]["anyOf"],
+            json!([{"$ref": "#/$defs/Node"}, {"type": "null"}])
+        );
+        assert_eq!(
+            normalized["properties"]["tag"],
+            json!({"$ref": "#/definitions/Tag"})
         );
     }
 }
