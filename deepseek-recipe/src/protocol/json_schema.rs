@@ -153,16 +153,27 @@ impl JsonSchema {
     /// Each object's `required` becomes the list of all of its properties and
     /// `additionalProperties` becomes `false`. An object with no properties is
     /// rejected unless `allow_empty_object` is set, which applies to the top
-    /// level only. A `required` entry that names an unknown or duplicate
-    /// property, a `required` list that omits a property, and
-    /// `additionalProperties: true` are rejected.
+    /// level only. An empty `anyOf` or `type` array, a `required` entry that
+    /// names an unknown or duplicate property, a `required` list that omits a
+    /// property, and `additionalProperties: true` are rejected.
     pub(crate) fn normalize(&mut self, allow_empty_object: bool) -> Result<(), ConversionError> {
         match self {
             JsonSchema::Type(r#type) => r#type.normalize(allow_empty_object),
-            JsonSchema::AnyOf { any_of, .. } => any_of
-                .iter_mut()
-                .try_for_each(|item| item.normalize(allow_empty_object)),
-            JsonSchema::SimpleAnyOf { .. } | JsonSchema::Ref { .. } => Ok(()),
+            JsonSchema::AnyOf { any_of, .. } => {
+                if any_of.is_empty() {
+                    return Err(ConversionError::bad_request("`anyOf` must not be empty."));
+                }
+                any_of.iter_mut().try_for_each(|item| item.normalize(false))
+            }
+            JsonSchema::SimpleAnyOf { r#type, .. } => {
+                if r#type.is_empty() {
+                    return Err(ConversionError::bad_request(
+                        "`type` array must not be empty.",
+                    ));
+                }
+                Ok(())
+            }
+            JsonSchema::Ref { .. } => Ok(()),
         }
     }
 
@@ -462,6 +473,87 @@ mod tests {
         assert_eq!(
             normalized["properties"]["tag"],
             json!({"$ref": "#/definitions/Tag"})
+        );
+    }
+
+    #[test]
+    fn normalize_rejects_empty_object_inside_top_level_anyof() {
+        let mut schema: JsonSchema = serde_json::from_value(json!({
+            "anyOf": [
+                {"type": "object"},
+                {"type": "null"},
+            ],
+        }))
+        .expect("top-level anyOf deserializes");
+
+        let err = schema
+            .normalize(true)
+            .expect_err("nested empty object inside top-level anyOf is rejected");
+        assert!(matches!(err, ConversionError::BadRequest { .. }));
+        assert_eq!(
+            err.to_string(),
+            "An object with no properties is not allowed."
+        );
+    }
+
+    #[test]
+    fn normalize_rejects_empty_anyof_and_empty_type_array() {
+        let err = normalize_strict_schema(
+            json!({
+                "type": "object",
+                "properties": {
+                    "a": {"anyOf": []},
+                },
+            }),
+            true,
+            |err| err.to_string(),
+            "top level",
+        )
+        .expect_err("empty anyOf is rejected");
+        assert!(matches!(err, ConversionError::BadRequest { .. }));
+        assert_eq!(err.to_string(), "`anyOf` must not be empty.");
+
+        let mut top_any_of: JsonSchema =
+            serde_json::from_value(json!({"anyOf": []})).expect("empty anyOf deserializes");
+        let err = top_any_of
+            .normalize(true)
+            .expect_err("top-level empty anyOf is rejected");
+        assert!(matches!(err, ConversionError::BadRequest { .. }));
+        assert_eq!(err.to_string(), "`anyOf` must not be empty.");
+
+        let err = normalize_strict_schema(
+            json!({
+                "type": "object",
+                "properties": {
+                    "a": {"type": []},
+                },
+            }),
+            true,
+            |err| err.to_string(),
+            "top level",
+        )
+        .expect_err("empty type array is rejected");
+        assert!(matches!(err, ConversionError::BadRequest { .. }));
+        assert_eq!(err.to_string(), "`type` array must not be empty.");
+
+        let mut top_simple_any_of: JsonSchema =
+            serde_json::from_value(json!({"type": []})).expect("empty type array deserializes");
+        let err = top_simple_any_of
+            .normalize(true)
+            .expect_err("top-level empty type array is rejected");
+        assert!(matches!(err, ConversionError::BadRequest { .. }));
+        assert_eq!(err.to_string(), "`type` array must not be empty.");
+
+        let normalized = normalize(json!({
+            "type": "object",
+            "properties": {
+                "a": {"type": ["string", "null"]},
+            },
+        }))
+        .expect("non-empty type array normalizes");
+        assert_eq!(
+            normalized["properties"]["a"]["type"],
+            json!(["string", "null"])
         );
     }
 }
