@@ -7,6 +7,19 @@ distribution has its own. The format follows
 [Semantic Versioning](https://semver.org/): before 1.0, a new minor version can
 contain incompatible changes.
 
+## 0.2.3 - 2026-11-30
+
+### Fixed
+
+- Strict JSON Schema normalization now accepts full `JsonSchema` variants
+  (including `$ref`, nested `anyOf`, and `type` arrays) inside `anyOf` branches
+  instead of requiring every branch to carry a `type` discriminator.
+- Strict object schemas preserve and normalize standard `$defs` and
+  `definitions` maps alongside `$def`.
+- Strict schema normalization rejects empty `anyOf: []` and empty `type: []`
+  arrays with a `400 Bad Request` error, and rejects nested empty objects inside
+  `anyOf` branches.
+
 ## 0.2.2 - 2026-11-30
 
 ### Added
