@@ -688,4 +688,46 @@ mod tests {
         };
         assert_eq!(tools, std::slice::from_ref(tool));
     }
+
+    #[test]
+    fn strict_tool_with_recursive_anyof_ref_converts() {
+        let converted = serde_json::from_value::<ChatCompletionRequest>(serde_json::json!({
+            "model": "DeepSeek-V4.1-Flash",
+            "thinking": {"type": "disabled"},
+            "messages": [{"role": "user", "content": "make a tree"}],
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "create_tree",
+                    "strict": true,
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "label": {"type": "string"},
+                            "child": {
+                                "anyOf": [
+                                    {"$ref": "#"},
+                                    {"type": "null"}
+                                ]
+                            }
+                        },
+                        "required": ["label", "child"],
+                        "additionalProperties": false
+                    }
+                }
+            }],
+            "tool_choice": {"type": "function", "function": {"name": "create_tree"}}
+        }))
+        .expect("the request deserializes")
+        .convert(ConversionOptions::new())
+        .expect("strict tool with root $ref inside anyOf converts");
+
+        assert_eq!(converted.conversation.tools.len(), 1);
+        let tool = &converted.conversation.tools[0];
+        assert_eq!(tool.strict, Some(true));
+        assert_eq!(
+            tool.parameters["properties"]["child"]["anyOf"],
+            serde_json::json!([{"$ref": "#"}, {"type": "null"}])
+        );
+    }
 }
