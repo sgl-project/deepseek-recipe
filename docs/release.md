@@ -29,9 +29,10 @@ version series and release procedures.
   records the source commit, the upstream `deepseek-ai/deepseek-recipe` `main`
   commit and merge base, the Rust toolchain, and the workflow run.
 
-  With `publish` set, a dispatch on `dev` or an `sgl-v*` tag uploads that
-  artifact to TestPyPI and then, once the `pypi` environment approves, to PyPI.
-  Both uploads use trusted publishing and verify `SHA256SUMS` first.
+  With `publish` set (the default for manual dispatch), a dispatch on `dev` or
+  an `sgl-v*` tag uploads that artifact directly to PyPI once the `pypi`
+  environment approves. The upload uses trusted publishing and verifies
+  `SHA256SUMS` first.
 - [Rust release](../.github/workflows/rust-release.yml) runs on manual dispatch
   only, in the `release` environment. It packages the four
   [Rust crates](#rust-crates) together, then publishes them one at a time in
@@ -50,17 +51,16 @@ Done by a repository admin and a PyPI owner, in this order:
    gh api -X PATCH repos/sgl-project/deepseek-recipe -f default_branch=dev
    ```
 
-2. Create the `testpypi` and `pypi` environments under **Settings →
-   Environments**. Limit both to the `dev` branch and `sgl-v*` tags, and require
-   a release reviewer on `pypi`. Create them before the trusted publishers: a
-   run that names a missing environment creates it without protection.
+2. Create the `pypi` environment under **Settings → Environments**. Limit it to
+   the `dev` branch and `sgl-v*` tags, and require a release reviewer. Create it
+   before the trusted publisher: a run that names a missing environment creates
+   it without protection.
 3. On PyPI, under **Your projects → Publishing → Add a new pending publisher**,
    register project `sgl-deepseek-recipe`, owner `sgl-project`, repository
-   `deepseek-recipe`, workflow `wheels.yml`, environment `pypi`. Register the
-   same on TestPyPI with environment `testpypi`. The first upload creates the
-   project; then add the other maintainers as owners.
+   `deepseek-recipe`, workflow `wheels.yml`, environment `pypi`. The first upload
+   creates the project; then add the other maintainers as owners.
 
-CI and Wheels need no secrets, and every job of theirs but the two uploads runs
+CI and Wheels need no secrets, and every job of theirs but the PyPI upload runs
 with a read-only token. Rust release reads one secret, for the first upload of
 a crate; see [Credentials](#credentials).
 
@@ -76,16 +76,9 @@ a crate; see [Credentials](#credentials).
    gh workflow run wheels.yml --repo sgl-project/deepseek-recipe --ref dev -f publish=true
    ```
 
-3. When the `testpypi` job finishes, install the release from TestPyPI on Linux
-   and macOS and run the binding tests, then approve the `pypi` deployment:
-
-   ```sh
-   python3 -m venv /tmp/rc
-   /tmp/rc/bin/pip install --no-deps --index-url https://test.pypi.org/simple/ \
-       'sgl-deepseek-recipe==<version>'
-   /tmp/rc/bin/pip install 'pytest>=8,<10'
-   /tmp/rc/bin/python -m pytest deepseek-recipe-python/tests -q
-   ```
+3. After the manifest job completes, approve the `pypi` deployment. The `pypi`
+   job verifies the hashes and uploads the tested artifacts directly to PyPI
+   with trusted publishing.
 
 4. Tag the source commit of `build-info.json` and attach the manifest:
 
