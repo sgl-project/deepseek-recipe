@@ -7,7 +7,23 @@ distribution has its own. The format follows
 [Semantic Versioning](https://semver.org/): before 1.0, a new minor version can
 contain incompatible changes.
 
-## Unreleased
+## 0.2.2 - 2026-11-30
+
+### Added
+
+- Chat Completions system and developer messages can declare function tools in
+  `tools`. V4.1 renders them at that message and marks them deferred; V4 rejects
+  declarations that survive tool-choice filtering.
+- Responses function, custom, and namespace declarations can defer loading. A
+  search result inherits the matching declaration and loads it at its position;
+  already-resolved input prefixes are protected by
+  `ConversionOptions.responses_resolved_input_prefix`.
+- Python `ConversationRequest.resolved_search_results` returns resolved
+  definitions by Responses input index for durable history storage.
+- Messages preserves strict tool schemas and renders `output_config.format` as
+  an actual JSON Schema response constraint.
+
+## 0.2.1 - 2026-11-24
 
 ### Changed
 
