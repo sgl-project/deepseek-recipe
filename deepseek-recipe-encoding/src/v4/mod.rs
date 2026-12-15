@@ -8,7 +8,7 @@ use deepseek_recipe_core::conversation::Conversation;
 use deepseek_recipe_core::messages::{InputMessage, ToolCall};
 use deepseek_recipe_core::multimodal::ImageSource;
 use deepseek_recipe_core::prompt;
-use deepseek_recipe_core::prompt::{Prompt, Special};
+use deepseek_recipe_core::prompt::{Prompt, PromptFragment, Special};
 use deepseek_recipe_core::special_tokens::{SpecialToken, SpecialTokens, default_special_tokens};
 use deepseek_recipe_core::tools::{ToolChoice, ToolDefinition};
 
@@ -31,6 +31,19 @@ const ASSISTANT_SPECIAL_TOKENS: &[SpecialToken] = &[
     SpecialToken::Polygon,
     SpecialToken::PolygonEnd,
 ];
+
+/// Assistant text that appends with its assistant special tokens as explicit
+/// special tokens; see [`EncodingComponents::assistant_content`].
+struct AssistantContent<'a> {
+    components: &'a EncodingComponents,
+    content: &'a str,
+}
+
+impl PromptFragment for AssistantContent<'_> {
+    fn push_into(&self, prompt: &mut Prompt) {
+        self.components.push_assistant_content(prompt, self.content);
+    }
+}
 
 /// Parse tool call arguments into the object whose entries become DSML
 /// parameters. Arguments that are not a JSON object become one `arguments`
@@ -227,12 +240,13 @@ impl EncodingComponents {
         prompt.push_plain(&content[cursor..]);
     }
 
-    /// Return `content` as a prompt with its assistant special tokens as
-    /// explicit special tokens, as [`Self::push_assistant_content`] appends it.
-    fn assistant_content(&self, content: &str) -> Prompt {
-        let mut prompt = Prompt::new();
-        self.push_assistant_content(&mut prompt, content);
-        prompt
+    /// Return `content` as a `prompt!` fragment that appends it as
+    /// [`Self::push_assistant_content`] does.
+    fn assistant_content<'a>(&'a self, content: &'a str) -> AssistantContent<'a> {
+        AssistantContent {
+            components: self,
+            content,
+        }
     }
 
     /// Encode a rendered prompt with the attached tokenizer.

@@ -103,15 +103,16 @@ impl DeepseekV41Encoding {
                 .iter()
                 .enumerate()
             {
+                let stringified;
                 let (is_str, value) = match value.as_str() {
-                    Some(value) => ("true", self.components.assistant_content(value)),
-                    None => (
-                        "false",
-                        self.components
-                            .assistant_content(&stringify_python_style(value)),
-                    ),
+                    Some(value) => ("true", value),
+                    None => {
+                        stringified = stringify_python_style(value);
+                        ("false", stringified.as_str())
+                    }
                 };
                 let key = self.components.assistant_content(key);
+                let value = self.components.assistant_content(value);
                 if argument_index > 0 {
                     arguments.push_plain("\n");
                 }
