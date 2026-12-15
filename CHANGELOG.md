@@ -7,6 +7,23 @@ distribution has its own. The format follows
 [Semantic Versioning](https://semver.org/): before 1.0, a new minor version can
 contain incompatible changes.
 
+## Unreleased
+
+### Fixed
+
+- V4.1 prompts match the reference encoder of DeepSeek-V4.1-Flash (the
+  `encoding/encoding.py` of the 1017 and 1214 checkpoints):
+  - Grounding tokens in tool call argument names and values render as explicit
+    special tokens, as in assistant content and reasoning content.
+  - Without a tool prompt, reasoning content of the assistant messages after
+    the last user message or mid-conversation system message renders; tool
+    results do not start a new turn. Reasoning content before that message is
+    still dropped. Before, every earlier assistant message lost its reasoning
+    content.
+  - Tool call arguments that are a JSON string holding a JSON object render as
+    that object's parameters, instead of as one `arguments` string parameter.
+    V4 keeps decoding arguments once, as its reference encoder does.
+
 ## 0.2.3 - 2026-11-30
 
 ### Fixed

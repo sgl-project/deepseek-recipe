@@ -67,12 +67,13 @@ tokenizes the prompt.
 `render_conversation` performs only the rendering step: it returns the prompt
 text, the byte ranges of its explicit special tokens (`special_ranges`), and its
 image sources. Rendering inserts the template's control tokens, the placeholders
-of a message's image sources, and the grounding tokens in assistant content and
-reasoning content as explicit special tokens. During tokenization, each special
-range encodes as the token ID of its spelling, and the text between special
-ranges is plain text, encoded without the added vocabulary. `PromptTokenizer`
-encodes the plain regions as one batch, which the `tokenizers` crate can encode
-in parallel, depending on its `TOKENIZERS_PARALLELISM` setting.
+of a message's image sources, and the grounding tokens in assistant content,
+reasoning content, and V4.1 tool call arguments as explicit special tokens.
+During tokenization, each special range encodes as the token ID of its spelling,
+and the text between special ranges is plain text, encoded without the added
+vocabulary. `PromptTokenizer` encodes the plain regions as one batch, which the
+`tokenizers` crate can encode in parallel, depending on its
+`TOKENIZERS_PARALLELISM` setting.
 
 A special-token spelling typed into a user message is plain text, so it cannot
 act as a control token. A caller that tokenizes `RenderedPrompt::prompt` itself
