@@ -441,7 +441,7 @@ fn escape_json_string(content: String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use tokenizers::Tokenizer;
+    use tokenizers::{EncodeOptions, Tokenizer};
 
     use super::*;
     use crate::stream::{InferenceTokenLogprob, ThinkingInitialStage, TopLogprob};
@@ -487,14 +487,15 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../static/tokenizers/v41/tokenizer.json"
         );
-        Tokenizer::from_file(path).expect("the V4.1 tokenizer loads")
+        tokenizers::from_file(path).expect("the V4.1 tokenizer loads")
     }
 
     fn encode(tokenizer: &Tokenizer, text: &str) -> Vec<u32> {
         tokenizer
-            .encode(text, false)
-            .expect("the text encodes")
-            .get_ids()
+            .encode(text, &EncodeOptions::no_specials())
+            .wait()
+            .expect("the text encodes")[0]
+            .ids()
             .to_vec()
     }
 

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use tokenizers::{AddedVocabulary, Tokenizer};
+use tokenizers::{EncodeOptions, Tokenizer};
 
 /// An encoder that maps prompt text to model token IDs.
 ///
@@ -44,16 +44,14 @@ pub struct PromptTokenizer {
 }
 
 impl PromptTokenizer {
-    /// Prepare `tokenizer` for prompt encoding. This clones the tokenizer once.
+    /// Prepare `tokenizer` for prompt encoding.
     pub fn new(tokenizer: &Tokenizer) -> Self {
         let added_vocabulary = tokenizer
             .get_added_vocabulary()
-            .get_vocab()
-            .iter()
-            .map(|(token, &id)| (token.clone(), id))
+            .get_added_tokens_decoder()
+            .map(|(id, token)| (token.content, id))
             .collect();
-        let mut plain_tokenizer = tokenizer.clone();
-        plain_tokenizer.with_added_vocabulary(AddedVocabulary::new());
+        let plain_tokenizer = without_added_vocabulary(tokenizer);
         Self {
             plain_tokenizer,
             added_vocabulary,
@@ -99,19 +97,20 @@ impl TokenizerEncoder for PromptTokenizer {
         regions.push(&text[start..]);
         let encodings = self
             .plain_tokenizer
-            .encode_batch_fast(regions, false)
+            .encode(regions, &EncodeOptions::no_specials())
+            .wait()
             .map_err(|error| error.to_string())?;
 
         let mut ids = Vec::new();
         let mut encodings = encodings.iter();
         for range in special_ranges {
             if let Some(encoding) = encodings.next() {
-                ids.extend_from_slice(encoding.get_ids());
+                ids.extend_from_slice(encoding.ids());
             }
             ids.push(self.special_token_id(&text[range.clone()])?);
         }
         if let Some(encoding) = encodings.next() {
-            ids.extend_from_slice(encoding.get_ids());
+            ids.extend_from_slice(encoding.ids());
         }
         Ok(ids)
     }
@@ -121,4 +120,23 @@ impl<T: TokenizerEncoder + ?Sized> TokenizerEncoder for Arc<T> {
     fn encode_ids(&self, text: &str, special_ranges: &[Range<usize>]) -> Result<Vec<u32>, String> {
         (**self).encode_ids(text, special_ranges)
     }
+}
+
+/// Rebuild `tokenizer` with an empty `added_tokens` table so plain-text
+/// regions encode through the base model without matching any added token.
+fn without_added_vocabulary(tokenizer: &Tokenizer) -> Tokenizer {
+    if tokenizer.get_added_vocabulary().is_empty() {
+        return tokenizer.clone();
+    }
+    let json = tokenizers::to_json(tokenizer).expect("tokenizer serializes to canonical JSON");
+    let mut value: serde_json::Value =
+        serde_json::from_str(&json).expect("serialized tokenizer is valid JSON");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "added_tokens".to_owned(),
+            serde_json::Value::Array(Vec::new()),
+        );
+    }
+    let stripped = serde_json::to_string(&value).expect("modified tokenizer JSON serializes");
+    tokenizers::from_json(&stripped).expect("tokenizer without added vocabulary deserializes")
 }

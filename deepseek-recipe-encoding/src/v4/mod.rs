@@ -229,7 +229,7 @@ mod tests {
     use deepseek_recipe_core::conversation::ResponseFormat;
     use deepseek_recipe_core::multimodal::{IMAGE_SPECIAL_TOKEN_ID, ImageDetail};
     use deepseek_recipe_core::special_tokens::SpecialTokensMap;
-    use tokenizers::{AddedVocabulary, Tokenizer};
+    use tokenizers::{EncodeOptions, Tokenizer};
 
     use super::dsv4::DeepseekV4Encoding;
     use super::dsv41::DeepseekV41Encoding;
@@ -243,7 +243,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../static/tokenizers/v41/tokenizer.json"
         );
-        Tokenizer::from_file(path).expect("the V4.1 tokenizer loads")
+        tokenizers::from_file(path).expect("the V4.1 tokenizer loads")
     }
 
     fn image_source() -> ImageSource {
@@ -586,13 +586,30 @@ mod tests {
     #[test]
     fn special_token_literals_in_plain_text_encode_as_plain_text() {
         let tokenizer = v41_tokenizer();
-        let mut plain_tokenizer = tokenizer.clone();
-        plain_tokenizer.with_added_vocabulary(AddedVocabulary::new());
+        let raw = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../static/tokenizers/v41/tokenizer.json"
+        ))
+        .expect("the V4.1 tokenizer file reads");
+        let mut raw_json: serde_json::Value =
+            serde_json::from_str(&raw).expect("the V4.1 tokenizer JSON parses");
+        raw_json
+            .as_object_mut()
+            .expect("tokenizer JSON is an object")
+            .insert(
+                "added_tokens".to_owned(),
+                serde_json::Value::Array(Vec::new()),
+            );
+        let plain_tokenizer = tokenizers::from_str(
+            &serde_json::to_string(&raw_json).expect("stripped tokenizer JSON serializes"),
+        )
+        .expect("the plain V4.1 tokenizer loads");
         let plain_ids = |text: &str| {
             plain_tokenizer
-                .encode(text, false)
-                .expect("plain text encodes")
-                .get_ids()
+                .encode(text, &EncodeOptions::no_specials())
+                .wait()
+                .expect("plain text encodes")[0]
+                .ids()
                 .to_vec()
         };
         let special_id = |text: &str| tokenizer.token_to_id(text).expect("special token exists");

@@ -1,8 +1,9 @@
 //! Decode token IDs into text for the stream processor.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use tokenizers::Tokenizer;
+use tokenizers::{DecodeOptions, EncodeOptions, Token, Tokenizer};
 
 use super::StreamError;
 use super::logprobs::{InferenceTokenLogprob, TokenLogprob, create_logprobs};
@@ -59,30 +60,46 @@ pub trait StreamTokenizer: Send {
     fn is_special_token(&self, _id: u32) -> bool {
         false
     }
+
+    #[doc(hidden)]
+    fn special_token_ids(&self) -> Option<HashSet<u32>> {
+        None
+    }
 }
 
 impl StreamTokenizer for Tokenizer {
     fn decode_ids(&self, ids: &[u32], skip_special_tokens: bool) -> Result<String, String> {
-        self.decode(ids, skip_special_tokens)
-            .map_err(|error| error.to_string())
+        self.decode(
+            ids,
+            &DecodeOptions::default().with_skip_special_tokens(skip_special_tokens),
+        )
+        .map_err(|error| error.to_string())
     }
 
     fn id_to_token(&self, id: u32) -> Option<String> {
-        // Call the inherent method of the `Deref` target: a plain
-        // `self.id_to_token(id)` resolves to this trait method and recurses.
-        (**self).id_to_token(id)
+        Tokenizer::id_to_token(self, id)
     }
 
     fn count_tokens(&self, text: &str) -> Option<usize> {
-        self.encode_fast(text, false)
+        let mut tokens = Vec::<Token>::new();
+        self.encode_into(text, &EncodeOptions::no_specials(), &mut tokens)
             .ok()
-            .map(|encoding| encoding.len())
+            .map(|()| tokens.len())
     }
 
     fn is_special_token(&self, id: u32) -> bool {
         self.get_added_vocabulary()
             .get_added_tokens_decoder()
-            .contains_key(&id)
+            .any(|(added_id, _)| added_id == id)
+    }
+
+    fn special_token_ids(&self) -> Option<HashSet<u32>> {
+        Some(
+            self.get_added_vocabulary()
+                .get_added_tokens_decoder()
+                .map(|(id, _)| id)
+                .collect(),
+        )
     }
 }
 
@@ -105,6 +122,10 @@ where
     fn is_special_token(&self, id: u32) -> bool {
         (**self).is_special_token(id)
     }
+
+    fn special_token_ids(&self) -> Option<HashSet<u32>> {
+        (**self).special_token_ids()
+    }
 }
 
 /// Text decoded from buffered token IDs.
@@ -121,6 +142,7 @@ pub(super) struct DecodedText {
 /// Buffer token IDs until they decode into text.
 pub(super) struct StreamDecoder {
     tokenizer: Box<dyn StreamTokenizer>,
+    special_token_ids: Option<HashSet<u32>>,
     ids: Vec<u32>,
     /// Log probabilities of the token IDs buffered since the last decoded
     /// text; `None` when one of those token IDs had no log probability.
@@ -129,8 +151,10 @@ pub(super) struct StreamDecoder {
 
 impl StreamDecoder {
     pub(super) fn new(tokenizer: Box<dyn StreamTokenizer>) -> Self {
+        let special_token_ids = tokenizer.special_token_ids();
         Self {
             tokenizer,
+            special_token_ids,
             ids: Vec::new(),
             logprobs: Some(Vec::new()),
         }
@@ -177,7 +201,11 @@ impl StreamDecoder {
         let mut pieces = Vec::new();
         for &id in token_ids {
             let logprob = logprobs.as_mut().and_then(Iterator::next);
-            if self.tokenizer.is_special_token(id) {
+            let is_special = match &self.special_token_ids {
+                Some(ids) => ids.contains(&id),
+                None => self.tokenizer.is_special_token(id),
+            };
+            if is_special {
                 self.flush(true, false, &mut pieces)?;
                 self.push_id(id, logprob);
                 self.flush(true, true, &mut pieces)?;
