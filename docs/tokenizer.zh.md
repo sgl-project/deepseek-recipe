@@ -11,7 +11,7 @@
 为你的应用添加依赖：
 
 ```sh
-cargo add sgl-deepseek-recipe@0.2.1 sgl-deepseek-recipe-encoding@0.2.1 serde_json@1 tokenizers@1
+cargo add sgl-deepseek-recipe@0.3.0 sgl-deepseek-recipe-encoding@0.3.0 serde_json@1 tokenizers@1
 ```
 
 库以 `deepseek_recipe` 与 `deepseek_recipe_encoding` 导入；如需保留上游的依赖 key，见 [README](../README.zh.md#rust)。

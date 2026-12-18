@@ -10,7 +10,7 @@ axum = { workspace = true }
 deepseek-recipe = { workspace = true }
 deepseek-recipe-core = { workspace = true }
 deepseek-recipe-encoding = { workspace = true }
-deepseek-recipe-image = { version = "0.2.0", path = "../deepseek-recipe-image", features = [
+deepseek-recipe-image = { version = "0.3.0", path = "../deepseek-recipe-image", features = [
     "opencv-preprocess",
     "reqwest-fetch",
 ] }

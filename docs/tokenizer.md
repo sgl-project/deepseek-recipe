@@ -23,7 +23,7 @@ constant needs a tokenizer that assigns the image token the same token ID.
 Add the dependencies to your application:
 
 ```sh
-cargo add sgl-deepseek-recipe@0.2.1 sgl-deepseek-recipe-encoding@0.2.1 serde_json@1 tokenizers@1
+cargo add sgl-deepseek-recipe@0.3.0 sgl-deepseek-recipe-encoding@0.3.0 serde_json@1 tokenizers@1
 ```
 
 The libraries are imported as `deepseek_recipe` and `deepseek_recipe_encoding`;
