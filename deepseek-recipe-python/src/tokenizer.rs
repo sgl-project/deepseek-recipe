@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use tokenizers::{FromPretrainedParameters, Tokenizer};
+use tokenizers::{EncodeOptions, FromPretrainedParameters, Tokenizer};
 
 /// A Hugging Face tokenizer loaded from a `tokenizer.json` file.
 ///
@@ -29,7 +29,7 @@ impl PyTokenizer {
     /// Load a tokenizer from a `tokenizer.json` file.
     #[staticmethod]
     fn from_file(path: &str) -> PyResult<Self> {
-        Tokenizer::from_file(path)
+        tokenizers::from_file(path)
             .map(Self::from_tokenizer)
             .map_err(|error| PyRuntimeError::new_err(error.to_string()))
     }
@@ -37,7 +37,7 @@ impl PyTokenizer {
     /// Load a tokenizer from the contents of a `tokenizer.json` file.
     #[staticmethod]
     fn from_str(text: &str) -> PyResult<Self> {
-        Tokenizer::from_bytes(text)
+        tokenizers::from_str(text)
             .map(Self::from_tokenizer)
             .map_err(|error| PyRuntimeError::new_err(error.to_string()))
     }
@@ -45,7 +45,6 @@ impl PyTokenizer {
     /// Download and cache `tokenizer.json` from the Hugging Face Hub.
     #[staticmethod]
     #[pyo3(signature = (identifier, revision = None, token = None))]
-    #[allow(deprecated)]
     fn from_pretrained(
         py: Python<'_>,
         identifier: &str,
@@ -57,7 +56,7 @@ impl PyTokenizer {
             params.revision = revision;
         }
         params.token = token;
-        py.detach(|| Tokenizer::from_pretrained(identifier, Some(params)))
+        py.detach(|| tokenizers::from_pretrained(identifier, Some(params)))
             .map(Self::from_tokenizer)
             .map_err(|error| PyRuntimeError::new_err(error.to_string()))
     }
@@ -71,8 +70,18 @@ impl PyTokenizer {
     /// vocabulary: `DeepseekV4Encoding.encode` and `DeepseekV41Encoding.encode`
     /// perform prompt encoding.
     fn encode(&self, py: Python<'_>, text: &str) -> PyResult<Vec<u32>> {
-        py.detach(|| self.inner.encode(text, false))
-            .map(|encoding| encoding.get_ids().to_vec())
-            .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+        py.detach(|| {
+            self.inner
+                .encode(text, &EncodeOptions::no_specials())
+                .wait()
+        })
+        .map(|encodings| {
+            encodings
+                .into_iter()
+                .next()
+                .map(|encoding| encoding.ids().to_vec())
+                .unwrap_or_default()
+        })
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))
     }
 }

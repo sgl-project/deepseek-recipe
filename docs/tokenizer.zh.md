@@ -11,7 +11,7 @@
 为你的应用添加依赖：
 
 ```sh
-cargo add sgl-deepseek-recipe@0.2.1 sgl-deepseek-recipe-encoding@0.2.1 serde_json@1 tokenizers@0.23
+cargo add sgl-deepseek-recipe@0.2.1 sgl-deepseek-recipe-encoding@0.2.1 serde_json@1 tokenizers@1
 ```
 
 库以 `deepseek_recipe` 与 `deepseek_recipe_encoding` 导入；如需保留上游的依赖 key，见 [README](../README.zh.md#rust)。
@@ -24,7 +24,6 @@ use deepseek_recipe::request::{ConversionOptions, ProtocolRequest};
 use deepseek_recipe_encoding::{PromptEncoding, PromptTokenizer};
 use deepseek_recipe_encoding::v4::dsv41::DeepseekV41Encoding;
 use serde_json::json;
-use tokenizers::Tokenizer;
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let request: ChatCompletionRequest = serde_json::from_value(json!({
@@ -34,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let converted = request.convert(ConversionOptions::default())?;
 
     // 附加 tokenizer，然后把对话编码为 token IDs。
-    let tokenizer = Tokenizer::from_file("static/tokenizers/v41/tokenizer.json")?;
+    let tokenizer = tokenizers::from_file("static/tokenizers/v41/tokenizer.json")?;
     let encoding = DeepseekV41Encoding::new().with_tokenizer(PromptTokenizer::new(&tokenizer));
     let token_ids = encoding.encode(&converted.conversation)?;
 
@@ -60,7 +59,7 @@ use deepseek_recipe::openai::ChatCompletionRequest;
 use deepseek_recipe::request::{ConversionOptions, ProtocolRequest};
 use deepseek_recipe::stream::{InferenceChunk, InferenceFinishReason, StreamProcessor};
 use serde_json::json;
-use tokenizers::Tokenizer;
+use tokenizers::EncodeOptions;
 use tokio_stream::{StreamExt, iter};
 
 #[tokio::main]
@@ -78,8 +77,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     );
 
     // 后端返回 token IDs，附加的 tokenizer 负责解码。
-    let tokenizer = Tokenizer::from_file("static/tokenizers/v41/tokenizer.json")?;
-    let token_ids = tokenizer.encode("Hello there!", false)?.get_ids().to_vec();
+    let tokenizer = tokenizers::from_file("static/tokenizers/v41/tokenizer.json")?;
+    let token_ids = tokenizer
+        .encode("Hello there!", &EncodeOptions::no_specials())
+        .wait()?[0]
+        .ids()
+        .to_vec();
     let processor =
         StreamProcessor::new(generator, converted.parsing_options).with_tokenizer(tokenizer);
 
