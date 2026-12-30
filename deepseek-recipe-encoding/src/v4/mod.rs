@@ -3,12 +3,15 @@
 use std::sync::Arc;
 
 use aho_corasick::AhoCorasick;
+use indexmap::IndexMap;
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::value::RawValue;
 
 use deepseek_recipe_core::conversation::Conversation;
 use deepseek_recipe_core::messages::{InputMessage, ToolCall};
 use deepseek_recipe_core::multimodal::ImageSource;
 use deepseek_recipe_core::prompt;
-use deepseek_recipe_core::prompt::{Prompt, Special};
+use deepseek_recipe_core::prompt::{Prompt, PromptFragment, Special};
 use deepseek_recipe_core::special_tokens::{SpecialToken, SpecialTokens, default_special_tokens};
 use deepseek_recipe_core::tools::{ToolChoice, ToolDefinition};
 
@@ -32,14 +35,118 @@ const ASSISTANT_SPECIAL_TOKENS: &[SpecialToken] = &[
     SpecialToken::PolygonEnd,
 ];
 
+/// Assistant text that appends with its assistant special tokens as explicit
+/// special tokens; see [`EncodingComponents::assistant_content`].
+struct AssistantContent<'a> {
+    components: &'a EncodingComponents,
+    content: &'a str,
+}
+
+impl PromptFragment for AssistantContent<'_> {
+    fn push_into(&self, prompt: &mut Prompt) {
+        self.components.push_assistant_content(prompt, self.content);
+    }
+}
+
+type ToolArguments = IndexMap<String, ToolArgument>;
+
+/// Keep large integer tokens out of serde_json::Value, which rounds them
+/// to f64. Strings and floats still use the encoder's usual JSON formatter.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum ToolArgument {
+    Integer(Box<RawValue>),
+    Scalar(serde_json::Value),
+    Array(Vec<Self>),
+    Object(ToolArguments),
+}
+
+impl<'de> Deserialize<'de> for ToolArgument {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        Self::parse(<&RawValue>::deserialize(de)?, 1)
+    }
+}
+
+impl ToolArgument {
+    fn parse<E: de::Error>(raw: &RawValue, depth: usize) -> Result<Self, E> {
+        let text = raw.get();
+        match text.as_bytes()[0] {
+            // RawValue skips over containers without counting their depth.
+            // Retain serde_json's usual limit, including the outer object.
+            b'[' | b'{' if depth >= 127 => Err(E::custom("recursion limit exceeded")),
+            b'[' | b'{' => raw
+                .deserialize_any(ArgumentContainer(depth + 1))
+                .map_err(E::custom),
+            // The shortest overflows are 20 bytes, counting the minus sign.
+            b'-' | b'0'..=b'9' if text.len() >= 20 && !text.contains(['.', 'e', 'E']) => {
+                Ok(Self::Integer(raw.to_owned()))
+            }
+            _ => serde_json::Value::deserialize(raw)
+                .map(Self::Scalar)
+                .map_err(E::custom),
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Scalar(serde_json::Value::String(s)) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+struct ArgumentContainer(usize);
+
+impl<'de> Visitor<'de> for ArgumentContainer {
+    type Value = ToolArgument;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON array or object")
+    }
+
+    fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Self::Value, S::Error> {
+        let mut items = Vec::new();
+        while let Some(raw) = seq.next_element::<&RawValue>()? {
+            items.push(ToolArgument::parse(raw, self.0)?);
+        }
+        Ok(ToolArgument::Array(items))
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        let mut values = ToolArguments::new();
+        while let Some((key, raw)) = map.next_entry::<String, &RawValue>()? {
+            values.insert(key, ToolArgument::parse(raw, self.0)?);
+        }
+        Ok(ToolArgument::Object(values))
+    }
+}
+
 /// Parse tool call arguments into the object whose entries become DSML
 /// parameters. Arguments that are not a JSON object become one `arguments`
 /// string parameter holding the original text.
-fn parse_tool_call_arguments(tool_call: &ToolCall) -> serde_json::Map<String, serde_json::Value> {
+fn parse_tool_call_arguments(tool_call: &ToolCall) -> ToolArguments {
+    serde_json::from_str(&tool_call.arguments)
+        .unwrap_or_else(|err| raw_tool_call_arguments(tool_call, err))
+}
+
+/// Parse tool call arguments as [`parse_tool_call_arguments`] does, also
+/// accepting a JSON string that holds a JSON object, as the V4.1 reference
+/// encoder decodes double-encoded arguments.
+fn parse_tool_call_arguments_lenient(tool_call: &ToolCall) -> ToolArguments {
     serde_json::from_str(&tool_call.arguments).unwrap_or_else(|err| {
-        tracing::warn!(?err, "invalid tool call arguments");
-        serde_json::Map::from_iter([("arguments".to_owned(), tool_call.arguments.clone().into())])
+        serde_json::from_str::<String>(&tool_call.arguments)
+            .ok()
+            .and_then(|inner| serde_json::from_str(&inner).ok())
+            .unwrap_or_else(|| raw_tool_call_arguments(tool_call, err))
     })
+}
+
+fn raw_tool_call_arguments(tool_call: &ToolCall, err: serde_json::Error) -> ToolArguments {
+    tracing::warn!(?err, "invalid tool call arguments");
+    ToolArguments::from_iter([(
+        "arguments".to_owned(),
+        ToolArgument::Scalar(tool_call.arguments.clone().into()),
+    )])
 }
 
 /// Return the tool definition object that a tool prompt lists.
@@ -207,6 +314,15 @@ impl EncodingComponents {
         prompt.push_plain(&content[cursor..]);
     }
 
+    /// Return `content` as a `prompt!` fragment that appends it as
+    /// [`Self::push_assistant_content`] does.
+    fn assistant_content<'a>(&'a self, content: &'a str) -> AssistantContent<'a> {
+        AssistantContent {
+            components: self,
+            content,
+        }
+    }
+
     /// Encode a rendered prompt with the attached tokenizer.
     ///
     /// # Errors
@@ -362,6 +478,216 @@ mod tests {
 
         conversation.tool_choice = ToolChoice::None;
         assert!(render(&conversation).contains("<｜Assistant｜></think>b<｜end▁of▁sentence｜>"));
+    }
+
+    fn tool_call(id: &str, arguments: &str) -> ToolCall {
+        ToolCall {
+            id: id.to_string(),
+            name: "f".to_string(),
+            arguments: arguments.to_string(),
+        }
+    }
+
+    fn call_message(reasoning_content: Option<&str>, tool_call: ToolCall) -> InputMessage {
+        InputMessage::Assistant {
+            content: String::new(),
+            reasoning_content: reasoning_content.map(str::to_string),
+            tool_calls: Some(vec![tool_call]),
+            prefix: false,
+        }
+    }
+
+    fn tool_result(id: &str, content: &str) -> InputMessage {
+        InputMessage::Tool {
+            content: Prompt::plain(content),
+            image_sources: Vec::new(),
+            tool_call_id: Some(id.to_string()),
+        }
+    }
+
+    fn specials(rendered: &RenderedPrompt) -> Vec<&str> {
+        rendered
+            .special_ranges
+            .iter()
+            .map(|range| &rendered.prompt[range.clone()])
+            .collect()
+    }
+
+    // The expected prompts and special tokens in the V4.1 tests below are the
+    // output of `encode_messages` in `encoding/encoding.py` of
+    // deepseek-ai/DeepSeek-V4.1-Flash-1214 (revision 1589ebaa).
+    const V41_THINKING_PREFIX: &str = "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 \
+        (range 1-100, the higher the value, the more thorough the reasoning)\n\n";
+    const V41_EMPTY_CALL: &str = "\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"f\">\n\n\
+        </｜DSML｜ invoke>\n</｜DSML｜ calls><｜end▁of▁sentence｜>";
+
+    #[test]
+    fn v41_without_tools_keeps_reasoning_after_the_last_user_turn() {
+        // Tool results do not start a turn, so the reasoning of the call after
+        // the last user message renders and the earlier one does not.
+        let conversation = Conversation {
+            messages: vec![
+                user("a"),
+                assistant("b", "r0"),
+                user("c"),
+                call_message(Some("r1"), tool_call("1", "{}")),
+                tool_result("1", "t"),
+            ],
+            ..Conversation::default()
+        };
+        assert_eq!(
+            render(&conversation),
+            format!(
+                "{V41_THINKING_PREFIX}<｜User｜>a<｜Assistant｜></think>b<｜end▁of▁sentence｜>\
+                 <｜User｜>c<｜Assistant｜><think>r1</think>{V41_EMPTY_CALL}<｜User｜>\
+                 <tool_result>t</tool_result><｜Assistant｜><think>"
+            )
+        );
+
+        // A mid-conversation system message starts a turn.
+        let conversation = Conversation {
+            messages: vec![
+                user("a"),
+                call_message(Some("r0"), tool_call("1", "{}")),
+                tool_result("1", "t"),
+                system("s"),
+                call_message(Some("r1"), tool_call("2", "{}")),
+                tool_result("2", "u"),
+            ],
+            ..Conversation::default()
+        };
+        assert_eq!(
+            render(&conversation),
+            format!(
+                "{V41_THINKING_PREFIX}<｜User｜>a<｜Assistant｜></think>{V41_EMPTY_CALL}<｜User｜>\
+                 <tool_result>t</tool_result><｜System｜>s<｜Assistant｜><think>r1</think>\
+                 {V41_EMPTY_CALL}<｜User｜><tool_result>u</tool_result><｜Assistant｜><think>"
+            )
+        );
+    }
+
+    #[test]
+    fn v41_grounding_tokens_in_tool_arguments_are_special() {
+        let arguments = serde_json::json!({
+            "<｜ref｜>k": "<｜ref｜>x<｜/ref｜><｜box｜>(1,2)<｜/box｜>",
+            "n": ["<｜point｜>(3,4)<｜/point｜>"],
+            "m": "<｜User｜><｜polygon｜>",
+        });
+        let conversation = Conversation {
+            messages: vec![
+                user("a"),
+                call_message(None, tool_call("1", &arguments.to_string())),
+                tool_result("1", "t"),
+            ],
+            thinking_mode: false,
+            ..Conversation::default()
+        };
+        let rendered = DeepseekV41Encoding::new().render_conversation(&conversation);
+        assert_eq!(
+            rendered.prompt,
+            "<｜begin▁of▁sentence｜><｜User｜>a<｜Assistant｜></think>\n\n<｜DSML｜ calls>\n\
+             <｜DSML｜ invoke name=\"f\">\n<｜DSML｜ parameter name=\"<｜ref｜>k\" string=\"true\">\
+             <｜ref｜>x<｜/ref｜><｜box｜>(1,2)<｜/box｜></｜DSML｜ parameter>\n\
+             <｜DSML｜ parameter name=\"n\" string=\"false\">[\"<｜point｜>(3,4)<｜/point｜>\"]\
+             </｜DSML｜ parameter>\n<｜DSML｜ parameter name=\"m\" string=\"true\">\
+             <｜User｜><｜polygon｜></｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>\
+             <｜end▁of▁sentence｜><｜User｜><tool_result>t</tool_result><｜Assistant｜></think>"
+        );
+        // `<｜User｜>` in an argument value is not a grounding token, so it is
+        // plain text.
+        assert_eq!(
+            specials(&rendered),
+            [
+                "<｜begin▁of▁sentence｜>",
+                "<｜User｜>",
+                "<｜Assistant｜>",
+                "</think>",
+                "｜DSML｜",
+                "｜DSML｜",
+                "｜DSML｜",
+                "<｜ref｜>",
+                "<｜ref｜>",
+                "<｜/ref｜>",
+                "<｜box｜>",
+                "<｜/box｜>",
+                "｜DSML｜",
+                "｜DSML｜",
+                "<｜point｜>",
+                "<｜/point｜>",
+                "｜DSML｜",
+                "｜DSML｜",
+                "<｜polygon｜>",
+                "｜DSML｜",
+                "｜DSML｜",
+                "｜DSML｜",
+                "<｜end▁of▁sentence｜>",
+                "<｜User｜>",
+                "<｜Assistant｜>",
+                "</think>",
+            ]
+        );
+    }
+
+    #[test]
+    fn v41_decodes_double_encoded_arguments() {
+        let object = serde_json::json!({"x": 1, "y": "z"}).to_string();
+        let conversation = |arguments: &str| Conversation {
+            messages: vec![
+                user("a"),
+                call_message(None, tool_call("1", arguments)),
+                tool_result("1", "t"),
+            ],
+            thinking_mode: false,
+            ..Conversation::default()
+        };
+        let double_encoded = serde_json::Value::from(object.clone()).to_string();
+        let parameters = "<｜DSML｜ parameter name=\"x\" string=\"false\">1</｜DSML｜ parameter>\n\
+                          <｜DSML｜ parameter name=\"y\" string=\"true\">z</｜DSML｜ parameter>";
+        assert!(render(&conversation(&double_encoded)).contains(parameters));
+        assert_eq!(
+            render(&conversation(&double_encoded)),
+            render(&conversation(&object))
+        );
+        // V4 decodes once, as its reference encoder does.
+        assert!(
+            render_v4(&conversation(&double_encoded))
+                .contains("parameter name=\"arguments\" string=\"true\">")
+        );
+        // A JSON string that holds no JSON object stays one raw parameter.
+        let not_an_object = serde_json::Value::from("[1]").to_string();
+        assert!(render(&conversation(&not_an_object)).contains(&format!(
+            "<｜DSML｜ parameter name=\"arguments\" string=\"true\">{not_an_object}</｜DSML｜ parameter>"
+        )));
+    }
+
+    #[test]
+    fn tool_arguments_preserve_large_integers() {
+        let huge = "9".repeat(310);
+        for id in ["18446744073709551616", "18446744073709551617"] {
+            let object = format!(
+                r#"{{"id":0,"n":-9223372036854775809,"id":{id},"data":{{"x":[{huge},1e-5,"\u96ea\n"]}}}}"#
+            );
+            let conversation = |arguments: &str| Conversation {
+                messages: vec![user("a"), call_message(None, tool_call("1", arguments))],
+                thinking_mode: false,
+                ..Conversation::default()
+            };
+            let parameters = |space: &str, float: &str| {
+                format!(
+                    "<｜DSML｜{space}parameter name=\"id\" string=\"false\">{id}</｜DSML｜{space}parameter>\n\
+                     <｜DSML｜{space}parameter name=\"n\" string=\"false\">-9223372036854775809</｜DSML｜{space}parameter>\n\
+                     <｜DSML｜{space}parameter name=\"data\" string=\"false\">{{\"x\": [{huge}, {float}, \"雪\\n\"]}}</｜DSML｜{space}parameter>"
+                )
+            };
+            let single = conversation(&object);
+            assert!(render_v4(&single).contains(&parameters("", "0.00001")));
+            let prompt = render(&single);
+            assert!(prompt.contains(&parameters(" ", "1e-05")));
+            assert_eq!(
+                render(&conversation(&serde_json::to_string(&object).unwrap())),
+                prompt
+            );
+        }
     }
 
     #[test]

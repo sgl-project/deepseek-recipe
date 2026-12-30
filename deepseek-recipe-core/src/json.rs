@@ -99,9 +99,9 @@ impl Formatter for PythonStyleFormatter {
 /// exponents. Non-ASCII text remains unescaped; other string and number
 /// formatting follows `serde_json`.
 ///
-/// The input is a JSON value, whose serialization to memory produces valid
-/// JSON.
-pub fn stringify_python_style(value: &serde_json::Value) -> String {
+/// # Panics
+/// Panics if the input cannot be serialized as JSON.
+pub fn stringify_python_style(value: &impl Serialize) -> String {
     let mut buf = Vec::with_capacity(128);
     let mut ser = serde_json::ser::Serializer::with_formatter(&mut buf, PythonStyleFormatter);
     value
@@ -112,7 +112,10 @@ pub fn stringify_python_style(value: &serde_json::Value) -> String {
 
 /// Serialize JSON with spaced separators. Numbers, strings, and non-ASCII
 /// text follow `serde_json`.
-pub fn stringify_spaced(value: &serde_json::Value) -> String {
+///
+/// # Panics
+/// Panics if the input cannot be serialized as JSON.
+pub fn stringify_spaced(value: &impl Serialize) -> String {
     let mut buf = Vec::with_capacity(128);
     let mut ser = serde_json::ser::Serializer::with_formatter(&mut buf, SpacedFormatter);
     value

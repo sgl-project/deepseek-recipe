@@ -3322,6 +3322,7 @@ name = "sgl-deepseek-recipe-encoding"
 version = "0.3.0"
 dependencies = [
  "aho-corasick",
+ "indexmap",
  "serde",
  "serde_json",
  "sgl-deepseek-recipe-core",

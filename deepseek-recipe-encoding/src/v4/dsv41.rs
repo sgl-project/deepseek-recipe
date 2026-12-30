@@ -9,8 +9,9 @@ use deepseek_recipe_core::special_tokens::{SpecialToken, SpecialTokens};
 use deepseek_recipe_core::tools::{ToolChoice, ToolDefinition};
 
 use super::{
-    EncodingComponents, into_rendered_prompt, is_prefix_continuation, parse_tool_call_arguments,
-    renders_tool_prompt, tool_call_instructions, tool_definition_json,
+    EncodingComponents, into_rendered_prompt, is_prefix_continuation,
+    parse_tool_call_arguments_lenient, renders_tool_prompt, tool_call_instructions,
+    tool_definition_json,
 };
 use crate::{EncodingError, PromptEncoding, RenderedPrompt, TokenizerEncoder};
 
@@ -87,7 +88,9 @@ impl DeepseekV41Encoding {
         prompt
     }
 
-    /// Render the DSML tool-call block of `tool_calls`.
+    /// Render the DSML tool-call block of `tool_calls`. Grounding tokens in
+    /// argument names and values are explicit special tokens, as in assistant
+    /// content.
     fn render_tool_calls(&self, tool_calls: &[ToolCall]) -> Prompt {
         let dsml = self.components.special(SpecialToken::Dsml);
         let mut invocations = Prompt::new();
@@ -96,13 +99,20 @@ impl DeepseekV41Encoding {
                 invocations.push_plain("\n");
             }
             let mut arguments = Prompt::new();
-            for (argument_index, (key, value)) in
-                parse_tool_call_arguments(tool_call).iter().enumerate()
+            for (argument_index, (key, value)) in parse_tool_call_arguments_lenient(tool_call)
+                .iter()
+                .enumerate()
             {
+                let stringified;
                 let (is_str, value) = match value.as_str() {
-                    Some(value) => ("true", value.to_owned()),
-                    None => ("false", stringify_python_style(value)),
+                    Some(value) => ("true", value),
+                    None => {
+                        stringified = stringify_python_style(value);
+                        ("false", stringified.as_str())
+                    }
                 };
+                let key = self.components.assistant_content(key);
+                let value = self.components.assistant_content(value);
                 if argument_index > 0 {
                     arguments.push_plain("\n");
                 }
@@ -126,18 +136,18 @@ impl DeepseekV41Encoding {
     /// effort prompt before the first message; outside thinking mode, it
     /// writes the system token only before a first message that is a system
     /// message. In thinking mode, an assistant message after the first message
-    /// renders its reasoning content when `drop_thinking` is unset or the
-    /// message has `prefix` set; absent reasoning content renders as an empty
-    /// reasoning block. A message with `prefix` set has no end-of-sentence
-    /// token, and its reasoning block has no thinking end token when the
-    /// message has no content and no tool calls.
+    /// renders its reasoning content when its index is at least
+    /// `reasoning_start` or the message has `prefix` set; absent reasoning
+    /// content renders as an empty reasoning block. A message with `prefix`
+    /// set has no end-of-sentence token, and its reasoning block has no
+    /// thinking end token when the message has no content and no tool calls.
     fn render_message(
         &self,
         index: usize,
         messages: &[InputMessage],
         thinking_mode: bool,
         reasoning_effort: Option<ReasoningEffort>,
-        drop_thinking: bool,
+        reasoning_start: usize,
     ) -> Prompt {
         let message = &messages[index];
         let previous = messages[..index].last();
@@ -203,7 +213,8 @@ impl DeepseekV41Encoding {
                     }
                     _ => Prompt::new(),
                 };
-                let renders_reasoning = thinking_mode && index > 0 && (!drop_thinking || *prefix);
+                let renders_reasoning =
+                    thinking_mode && index > 0 && (index >= reasoning_start || *prefix);
                 let mut reasoning_block = Prompt::new();
                 if renders_reasoning {
                     if let Some(reasoning_content) = reasoning_content {
@@ -282,8 +293,13 @@ impl PromptEncoding for DeepseekV41Encoding {
                 );
             }
         }
-        // Earlier reasoning content is rendered only with the tool prompt.
-        let drop_thinking = !renders_tool_prompt;
+        // Without the tool prompt, reasoning content before the current turn
+        // is dropped.
+        let reasoning_start = if renders_tool_prompt {
+            0
+        } else {
+            current_turn_start(&messages)
+        };
 
         let mut prompt = prompt!("{}", self.components.special(SpecialToken::Bos));
         for index in 0..messages.len() {
@@ -292,7 +308,7 @@ impl PromptEncoding for DeepseekV41Encoding {
                 &messages,
                 conversation.thinking_mode,
                 conversation.reasoning_effort,
-                drop_thinking,
+                reasoning_start,
             );
         }
         if !is_prefix_continuation(&messages) {
@@ -310,6 +326,21 @@ impl PromptEncoding for DeepseekV41Encoding {
         }
         into_rendered_prompt(prompt, &messages)
     }
+}
+
+/// Return the index of the first message of the current turn: the message
+/// after the last user message or mid-conversation system message, or 0
+/// without one. Tool results do not start a turn.
+fn current_turn_start(messages: &[InputMessage]) -> usize {
+    messages
+        .iter()
+        .enumerate()
+        .rposition(|(index, message)| match message {
+            InputMessage::User { .. } => true,
+            InputMessage::System { .. } => index > 0,
+            _ => false,
+        })
+        .map_or(0, |index| index + 1)
 }
 
 /// Merge messages into the shape the template renders.

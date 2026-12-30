@@ -8,11 +8,12 @@
 //! A rendered prompt consists of explicit special tokens and plain text.
 //! Rendering inserts the template's control tokens, the placeholders of a
 //! message's image sources, and each grounding-token spelling found in
-//! assistant content or reasoning content as explicit special tokens. All
-//! other text is plain text, including template text, message content,
-//! reasoning content outside grounding tokens, tool definitions, tool call
-//! names and arguments, and the response format schema. Encoding encodes a
-//! special-token spelling in plain text as the token IDs of its characters.
+//! assistant content, reasoning content, or, in V4.1, tool call arguments as
+//! explicit special tokens. All other text is plain text, including template
+//! text, message content, reasoning content and tool call arguments outside
+//! grounding tokens, tool definitions, tool call names, and the response
+//! format schema. Encoding encodes a special-token spelling in plain text as
+//! the token IDs of its characters.
 //!
 //! [`DeepseekV4Encoding`]: dsv4::DeepseekV4Encoding
 //! [`DeepseekV41Encoding`]: dsv41::DeepseekV41Encoding
